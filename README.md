@@ -32,12 +32,36 @@ To change the agent or the number of retries later, use **Configure** on the int
 
 The `assist_retry.simulate_failure` action makes the next attempts fail without calling the
 wrapped agent. Run it with `count: 1`, then ask your voice assistant something: you should get a
-normal answer, and a "retrying" warning in the log.
+normal answer, a "retrying" warning in the log, and an `assist_retry_retried` event.
 
 ```yaml
 action: assist_retry.simulate_failure
 data:
   count: 1
+```
+
+## Counting retries
+
+Each request that needed a retry fires an `assist_retry_retried` event when it finishes, with
+the wrapper's `entity_id`, the wrapped `agent`, how many `retries` it took, `recovered` (true if a
+retry answered it) and `simulated` (true if `simulate_failure` caused it). To see how often
+retries happen and how often they help, make two Counter helpers and count the real ones:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: assist_retry_retried
+    event_data:
+      simulated: false
+actions:
+  - action: counter.increment
+    target:
+      entity_id: counter.assist_retries
+  - if: "{{ trigger.event.data.recovered }}"
+    then:
+      - action: counter.increment
+        target:
+          entity_id: counter.assist_retry_saves
 ```
 
 ## License

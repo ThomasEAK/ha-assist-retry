@@ -18,7 +18,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session, intent
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_AGENT, CONF_RETRIES, DEFAULT_RETRIES, DOMAIN
+from .const import CONF_AGENT, CONF_RETRIES, DEFAULT_RETRIES, DOMAIN, EVENT_RETRIED
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,16 +64,18 @@ class RetryAgent(ConversationEntity):
             chat_session.async_get_chat_session(self.hass, user_input.conversation_id) as session,
             conversation.async_get_chat_log(self.hass, session, user_input) as chat_log,
         ):
+            simulated = False
             for attempt in range(self._retries + 1):
                 spoke, result, error = await self._attempt(user_input, session.conversation_id, chat_log)
                 failed = error is not None or result.response.response_type == intent.IntentResponseType.ERROR
-                if not failed:
-                    return result
                 last_try = attempt == self._retries
-                if spoke or last_try:
+                if not failed or spoke or last_try:
+                    if attempt:
+                        self._fire_retried(user_input, attempt, recovered=not failed, simulated=simulated)
                     if error is not None:
                         raise error
                     return result
+                simulated = simulated or isinstance(error, SimulatedFailure)
                 _LOGGER.warning(
                     "%s failed before answering (%s), retrying (%d of %d)",
                     self._target,
@@ -82,6 +84,20 @@ class RetryAgent(ConversationEntity):
                     self._retries,
                 )
         raise HomeAssistantError("unreachable")
+
+    def _fire_retried(self, user_input: ConversationInput, retries: int, recovered: bool, simulated: bool) -> None:
+        """Report a request that needed retrying, and whether a retry answered it."""
+        self.hass.bus.async_fire(
+            EVENT_RETRIED,
+            {
+                "entity_id": self.entity_id,
+                "agent": self._target,
+                "retries": retries,
+                "recovered": recovered,
+                "simulated": simulated,
+            },
+            context=user_input.context,
+        )
 
     async def _attempt(
         self, user_input: ConversationInput, conversation_id: str, chat_log: ChatLog
