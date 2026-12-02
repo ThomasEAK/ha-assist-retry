@@ -1,0 +1,77 @@
+# Fork only (ThomasEAK): weekly, merge upstream theak/ha-assist-retry into main.
+# If the merge is clean and the tests and internals check pass, push it. Otherwise open an issue
+# so someone can merge by hand. Installing the update in Home Assistant still happens via HACS.
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    if: github.repository == 'ThomasEAK/ha-assist-retry'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/theak/ha-assist-retry.git
+          git fetch upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "result=current" >> "$GITHUB_OUTPUT"
+          elif git merge --no-edit upstream/main; then
+            echo "result=merged" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "result=conflict" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.merge.outputs.result == 'merged'
+        with:
+          python-version: "3.14"
+      - name: Test the merged code
+        id: test
+        if: steps.merge.outputs.result == 'merged'
+        run: |
+          pip install pytest-homeassistant-custom-component
+          python - <<'PY' > requirements.txt
+          import json, pathlib, homeassistant.components as comps
+          root = pathlib.Path(comps.__path__[0])
+          todo, seen, reqs = ["conversation"], set(), set()
+          while todo:
+              name = todo.pop()
+              if name in seen or not (root / name / "manifest.json").exists():
+                  continue
+              seen.add(name)
+              m = json.loads((root / name / "manifest.json").read_text())
+              reqs.update(m.get("requirements", []))
+              todo += m.get("dependencies", []) + m.get("after_dependencies", [])
+          print("\n".join(sorted(reqs)))
+          PY
+          pip install -r requirements.txt
+          python -m pytest -q
+      - name: Push
+        id: push
+        if: steps.merge.outputs.result == 'merged' && steps.test.outcome == 'success'
+        run: git push origin main
+      - name: Open an issue
+        # A push that changes workflow files is refused for this token, so that also lands here.
+        if: always() && (steps.merge.outputs.result == 'conflict' || steps.test.outcome == 'failure' || steps.push.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ steps.merge.outputs.result == 'conflict' && 'conflicts with our changes' || steps.test.outcome == 'failure' && 'merged but the tests failed' || 'merged and passed, but the push was refused (upstream changed a workflow file)' }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Upstream sync needs a hand ($(date +%F))" \
+            --body "The weekly merge of theak/ha-assist-retry $RESULT. Nothing was pushed. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
