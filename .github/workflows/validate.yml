@@ -31,12 +31,15 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install pytest-homeassistant-custom-component
-      - name: Install the libraries the conversation component needs
+      # The test plugin's Bluetooth mock needs the habluetooth version this Home Assistant
+      # pins, so the bluetooth component's requirements are installed too (habluetooth 10
+      # dropped a function the mock patches).
+      - name: Install the libraries the conversation and bluetooth components need
         run: |
           python - <<'PY' > requirements.txt
           import json, pathlib, homeassistant.components as comps
           root = pathlib.Path(comps.__path__[0])
-          todo, seen, reqs = ["conversation"], set(), set()
+          todo, seen, reqs = ["conversation", "bluetooth"], set(), set()
           while todo:
               name = todo.pop()
               if name in seen or not (root / name / "manifest.json").exists():
