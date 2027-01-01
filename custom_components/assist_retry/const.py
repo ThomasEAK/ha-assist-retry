@@ -11,3 +11,6 @@ DEFAULT_SWITCH_AFTER = 2
 DEFAULT_SWITCH_HOURS = 0
 EVENT_RETRIED = "assist_retry_retried"
 EVENT_SWITCHED = "assist_retry_switched"
+# Characters of an answer held back before passing them on, so an early failure can still be
+# retried unheard. The voice pipeline waits for about 60 characters before it starts speaking.
+HOLD_CHARS = 60

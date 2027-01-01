@@ -28,6 +28,14 @@ To install by hand instead, copy `custom_components/assist_retry` into your
 
 To change the agent or the number of retries later, use **Configure** on the integration.
 
+## Early failures while streaming
+
+An attempt that fails after it has started answering can't be retried once the words are
+playing. The first 60 characters of an answer are held back and passed on together (the voice
+pipeline doesn't start speaking before about that much text anyway), so a failure in that window,
+such as a "high demand" error after the first word, is still retried or sent to a fallback with
+nothing heard.
+
 ## Fallback agents
 
 Retrying the same agent doesn't help when its provider is out of quota for a while. Under
