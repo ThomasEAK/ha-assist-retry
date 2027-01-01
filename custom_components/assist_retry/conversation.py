@@ -1,8 +1,11 @@
 """The retrying conversation agent.
 
 It runs inside the caller's chat log, so the wrapped agent's streamed text still reaches the
-voice pipeline as it arrives. An attempt is retried only if it failed before producing any
-text: once text has reached the listener it may already be playing, and can't be taken back.
+voice pipeline as it arrives. An attempt is retried only if it failed before any text reached
+the listener: once text is there it may already be playing, and can't be taken back. The first
+HOLD_CHARS characters of an answer are held back and passed on together, because the pipeline
+doesn't start speaking before about that much text anyway; a failure while text is still held
+(such as a "high demand" error after the first word) is retried with nothing heard.
 
 When the wrapped agent still fails after its retries, the request goes to each fallback agent in
 turn (one attempt each). After the wrapped agent has failed a set number of requests in a row, the
@@ -36,6 +39,7 @@ from .const import (
     DOMAIN,
     EVENT_RETRIED,
     EVENT_SWITCHED,
+    HOLD_CHARS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -216,16 +220,35 @@ class RetryAgent(ConversationEntity):
     async def _attempt(
         self, user_input: ConversationInput, conversation_id: str, chat_log: ChatLog, agent_id: str
     ) -> tuple[bool, ConversationResult | None, Exception | None]:
-        """Run an agent once. Returns whether it produced any text, and its result or error."""
+        """Run an agent once. Returns whether any text reached the listener, and its result or error."""
         spoke = False
         listener = chat_log.delta_listener
+        held: list[tuple[ChatLog, dict]] = []
+        held_chars = 0
+
+        def flush() -> None:
+            nonlocal spoke, held_chars
+            if held:
+                spoke = True
+            for log, delta in held:
+                if listener is not None:
+                    listener(log, delta)
+            held.clear()
+            held_chars = 0
 
         def watch(log: ChatLog, delta: dict) -> None:
-            nonlocal spoke
-            if delta.get("content"):
-                spoke = True
-            if listener is not None:
-                listener(log, delta)
+            nonlocal held_chars, spoke
+            if spoke or (not held and not delta.get("content")):
+                # Already speaking, or nothing held yet and no text: pass straight on.
+                if delta.get("content"):
+                    spoke = True
+                if listener is not None:
+                    listener(log, delta)
+                return
+            held.append((log, delta))
+            held_chars += len(delta.get("content") or "")
+            if held_chars >= HOLD_CHARS:
+                flush()
 
         chat_log.delta_listener = watch
         try:
@@ -244,6 +267,8 @@ class RetryAgent(ConversationEntity):
                 satellite_id=user_input.satellite_id,
                 extra_system_prompt=user_input.extra_system_prompt,
             )
+            if result.response.response_type != intent.IntentResponseType.ERROR:
+                flush()
             return spoke, result, None
         except Exception as err:  # noqa: BLE001 - any failure before speaking is worth one more try
             return spoke, None, err
